@@ -4,9 +4,10 @@ Collects from Jellyfin at a fixed interval and keeps its own copy in /data/histo
 Jellyfin and its plugins delete old entries. Serves the page and the data on port 8000.
 
 Two sources:
-  exact      the Playback Reporting plugin: real watch time, by default for 3 months. Optional.
-  rebuilt    the activity log of Jellyfin, see sessions.py. Used for the time the plugin
-             does not cover.
+  log        the activity log of Jellyfin, turned into sessions by sessions.py.
+  plugin     Playback Reporting: measured watch time without pauses, by default for 3 months.
+             Optional. It misses the rest of a title when Jellyfin writes a stop too early, and
+             everything without a start, so it only makes the sessions from the log more exact.
 """
 import base64
 import hmac
@@ -133,7 +134,25 @@ def local(utc):
     return datetime.fromisoformat(utc).replace(tzinfo=timezone.utc).astimezone(ZONE).replace(tzinfo=None)
 
 
-def history(plugin):
+def match(sessions, measured):
+    """Finds the session of every play the plugin measured: {session number: plays}, and the rest."""
+    by_title = {}
+    for n, s in enumerate(sessions):
+        by_title.setdefault((s.title, s.device), []).append(n)
+    matched, alone = {}, []
+    for play in measured:
+        t, _, user, title, device, _ = play
+        found = [n for n in by_title.get((title, device), []) if user in (None, sessions[n].user)
+                 and sessions[n].start - timedelta(minutes=2) <= t <= sessions[n].end + timedelta(minutes=2)]
+        if found:
+            # The plugin notes a play some seconds after Jellyfin does.
+            matched.setdefault(max(found, key=lambda n: (sessions[n].start <= t + timedelta(seconds=5), sessions[n].start)), []).append(play)
+        else:
+            alone.append(play)
+    return matched, alone
+
+
+def history():
     """All plays in the form the page needs."""
     db = connect()
     users = dict(db.execute("select id,name from users"))
@@ -145,43 +164,53 @@ def history(plugin):
     if events and not any(EVENT.match(e[1]) for e in events[-50:]):
         log("The activity log is not in English, so it can't be read. See the README.")
 
-    series_names, rows = {i[2] for i in items.values() if i[2]}, []
+    series_names, measured = {i[2] for i in items.values() if i[2]}, []
     for at, user_id, name, device, seconds in exact:
         m = EXACT_EPISODE.match(name)
         if m:
             series_names.add(m["series"])
-        rows.append((datetime.fromisoformat(at), seconds / 60, users.get(user_id, "deleted user"), m["series"] if m else name,
-                     f"S{int(m['s'])} E{int(m['e'])} · {m['name']}" if m else "", "s" if m else "m", device, 1))
-
-    # The log fills the time before the plugin was there, and after it was removed.
-    first = datetime.fromisoformat(exact[0][0]) if exact else None
-    last = datetime.max if plugin else (datetime.fromisoformat(exact[-1][0]) if exact else None)
-    lengths = {(f"{i[2]} - {i[0]}" if i[2] else i[0]): i[5] for i in items.values() if i[5]}
-    rebuilt = [s for s in rebuild(events, lengths) if not (first and first <= s[0] <= last)]
-    split = split_series({s[3] for s in rebuilt}, series_names)
-    for start, minutes, user, title, device, item in rebuilt:
-        known = items.get(item)
-        if known and known[2]:
-            number = f"S{known[3]} E{known[4]} · " if known[3] is not None and known[4] is not None else ""
-            name, episode, kind = known[2], number + known[0], "s"
-        elif title in split:
-            (name, episode), kind = split[title], "s"
+            label = (m["series"], f"S{int(m['s'])} E{int(m['e'])} · {m['name']}", "s")
         else:
-            name, episode, kind = title, "", "m"
-        rows.append((start, minutes, user, name, episode, kind, device, 0))
+            label = (name, "", "m")
+        title = f"{m['series']} - {m['name']}" if m else name
+        measured.append((datetime.fromisoformat(at), seconds / 60, users.get(user_id), title, device, label))
+
+    lengths = {(f"{i[2]} - {i[0]}" if i[2] else i[0]): i[5] for i in items.values() if i[5]}
+    sessions = rebuild(events, lengths)
+    matched, alone = match(sessions, measured)
+    split = split_series({s.title for s in sessions}, series_names)
+
+    # The last value: 1 measured, 0 worked out from the log, -1 with an unknown start.
+    rows = [(t, minutes, user or "deleted user", *label, device, 1) for t, minutes, user, _, device, label in alone]
+    for n, session in enumerate(sessions):
+        minutes, exactly, known = session.minutes, -1 if session.about else 0, items.get(session.item)
+        if n in matched:
+            minutes, label = sum(p[1] for p in matched[n]), matched[n][0][5]
+            exactly = 1
+            if session.first_stop and session.end > session.first_stop:
+                rest = (session.end - session.first_stop).total_seconds() / 60
+                minutes, exactly = max(minutes, min(minutes + rest, session.longest)), 0
+        elif known and known[2]:
+            number = f"S{known[3]} E{known[4]} · " if known[3] is not None and known[4] is not None else ""
+            label = (known[2], number + known[0], "s")
+        elif session.title in split:
+            label = (*split[session.title], "s")
+        else:
+            label = (session.title, "", "m")
+        rows.append((session.start, minutes, session.user, *label, session.device, exactly))
 
     plays = [[r[0].strftime("%Y-%m-%dT%H:%M"), round(r[1]), *r[2:], int(r[3].lower() in BACKGROUND)]
              for r in sorted(rows, key=lambda r: r[0]) if r[1] >= MIN_MINUTES]
-    return answer(plays, first.strftime("%Y-%m-%d") if first else None)
+    return answer(plays)
 
 
-def answer(plays, exact_since):
-    data = {"generated": datetime.now(ZONE).strftime("%Y-%m-%dT%H:%M"), "every": MINUTES, "exactSince": exact_since, "plays": plays}
+def answer(plays):
+    data = {"generated": datetime.now(ZONE).strftime("%Y-%m-%dT%H:%M"), "every": MINUTES, "plays": plays}
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 class State:
-    body = answer([], None)
+    body = answer([])
     ok = 0.0
     error = "not collected yet"
 
@@ -190,10 +219,10 @@ def loop():
     while True:
         try:
             if DEMO:
-                State.body = answer(demo.plays(datetime.now(ZONE).replace(tzinfo=None)), None)
+                State.body = answer(demo.plays(datetime.now(ZONE).replace(tzinfo=None)))
             else:
                 plugin = collect()
-                State.body = history(plugin)
+                State.body = history()
                 log(f"collected, {len(json.loads(State.body)['plays'])} plays" + ("" if plugin else ", without the Playback Reporting plugin"))
             State.ok, State.error = time.time(), ""
         except Exception as e:  # keep serving the last good data
@@ -201,7 +230,7 @@ def loop():
             log("collecting failed:", State.error)
             if not State.ok:
                 try:
-                    State.body = history(True)
+                    State.body = history()
                 except Exception:
                     pass
         time.sleep(300 if State.error else MINUTES * 60)

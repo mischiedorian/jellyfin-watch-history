@@ -7,6 +7,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 os.environ.update(TZ="Europe/Berlin", BACKGROUND_TITLES="Fireplace", JELLYFIN_API_KEY="test", DB=str(Path(tempfile.mkdtemp()) / "history.db"))
 sys.path.insert(0, str(Path(__file__).parents[1] / "app"))
@@ -71,7 +72,7 @@ class Collect(unittest.TestCase):
 
     def plays(self):
         plugin = server.collect()
-        return plugin, json.loads(server.history(plugin))["plays"]
+        return plugin, json.loads(server.history())["plays"]
 
     def test_plugin_and_log_together(self):
         plugin, plays = self.plays()
@@ -80,6 +81,12 @@ class Collect(unittest.TestCase):
             ["2026-01-01T20:00", 50, "anna", "Dark", "Secrets", "s", "TV", 0, 0],
             ["2026-02-01T20:00", 55, "anna", "Up", "", "m", "TV", 1, 0],
             ["2026-02-02T20:00", 100, "anna", "Fireplace", "", "m", "TV", 1, 1]])
+
+    def test_plugin_missed_the_rest(self):
+        late = entry(5, "2026-02-01T20:40:00", "anna has finished playing Up on TV", "VideoPlaybackStopped")
+        with mock.patch.object(Fake, "log", Fake.log + [late]):
+            plays = self.plays()[1]
+        self.assertEqual([(p[3], p[1], p[7]) for p in plays], [("Dark", 50, 0), ("Up", 95, 0), ("Fireplace", 100, 1)])
 
     def test_without_the_plugin(self):
         Fake.plugin = False

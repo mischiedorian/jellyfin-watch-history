@@ -7,7 +7,7 @@ A small dashboard that shows what was watched on your [Jellyfin](https://jellyfi
 - Click a day, month or year to see what was watched and for how long.
 - Filter by person, and by series or films.
 - See at which hours and weekdays you watch most.
-- Works without plugins, and gets more exact with the Playback Reporting plugin.
+- Works without plugins, and gets a bit more exact with the Playback Reporting plugin.
 - Keeps its own copy of the history, so it stays when Jellyfin deletes old entries.
 - One container with about 20 MB of memory. No external services, no dependencies besides Python.
 - Light and dark, desktop and phone.
@@ -81,16 +81,20 @@ All settings are in `.env`. After a change, run `docker compose up -d` again.
 
 ## Where the history comes from
 
-| Source | Watch times | How far back |
+| Source | What it adds | How far back |
 |---|---|---|
-| Activity log of Jellyfin | Worked out from when something was started and stopped | As long as Jellyfin keeps its log |
-| [Playback Reporting](https://github.com/jellyfin/jellyfin-plugin-playback_reporting) plugin, optional | Exact | From the day you install it |
+| Activity log of Jellyfin | When something was started and stopped | As long as Jellyfin keeps its log |
+| [Playback Reporting](https://github.com/jellyfin/jellyfin-plugin-playback_reporting) plugin, optional | Measured watch time, without pauses | From the day you install it |
 
-Where both exist, the plugin is used. On the server this was made for, three months of worked-out times came to 189 hours against 185 exact ones. Single days can be off by an hour or two, mostly because pauses count as watching.
+**The times are good estimates, not exact.** When an app reports no progress for five minutes, Jellyfin notes that the title was stopped, although it may still be playing. This happens with Infuse, for example. The plugin then misses the rest. The dashboard notices when Jellyfin notes another stop later, and counts the title up to there, at most for its full length. Pauses can be counted in that case.
+
+Sometimes Jellyfin never notes the start. The dashboard then works it out from the end and the length, and shows it as "about 18:56".
+
+As a check, 46 titles on one server were compared with how far Jellyfin says they were watched. The average difference was 1% of the length, and 35 of them were within 15%.
 
 Jellyfin only shortens its activity log when the scheduled task **Clean Activity Log** runs, which has no schedule by default. The plugin deletes entries after 3 months by default. Once the dashboard has collected something, it keeps it.
 
-To get exact times from now on, install **Playback Reporting** under **Dashboard > Plugins** and restart Jellyfin. The dashboard finds it by itself.
+To add the plugin, install **Playback Reporting** under **Dashboard > Plugins** and restart Jellyfin. The dashboard finds it by itself.
 
 ## Backup, update, remove
 

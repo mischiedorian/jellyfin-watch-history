@@ -19,6 +19,13 @@ A small dashboard that shows what was watched on your [Jellyfin](https://jellyfi
 
 </details>
 
+<details>
+<summary>On a phone</summary>
+
+<img src="docs/phone.png" width="320" alt="The calendar on a phone, with the episodes of the chosen day in a panel at the bottom">
+
+</details>
+
 The screenshots show invented data.
 
 ## Install
